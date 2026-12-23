@@ -72,13 +72,15 @@ jobs:
         working-directory: ./rust-core
         run: cargo test --workspace
 
-      - name: Build mat-core for arm64-v8a
-        working-directory: ./rust-core/mat-core
+      - name: Build mat-core binary for arm64-v8a
+        working-directory: ./rust-core
         run: |
-          cargo ndk -t arm64-v8a -o ../../app/src/main/jniLibs build --release --bin mat-core
-          file ../../app/src/main/jniLibs/arm64-v8a/libmat_core.so
-          readelf -h ../../app/src/main/jniLibs/arm64-v8a/libmat_core.so | grep -E "Class:|Machine:|Type:"
-          ls -lh ../../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+          cargo ndk -t arm64-v8a build --release --bin mat-core
+          mkdir -p ../app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/mat-core ../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+          file ../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+          readelf -h ../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/libmat_core.so
 
       - name: Validate signing secrets (release builds only)
         if: github.event_name != 'pull_request'
