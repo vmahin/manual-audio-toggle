@@ -7,13 +7,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            var enabled by remember { mutableStateOf(false) }
             val version = remember { MatCore.getVersion() }
+            var enabled by remember { mutableStateOf(false) }
 
             androidx.compose.material3.Surface {
                 androidx.compose.foundation.layout.Column(
