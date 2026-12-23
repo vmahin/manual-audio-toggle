@@ -1,0 +1,35 @@
+package com.manualaudiotoggle
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            var enabled by remember { mutableStateOf(false) }
+            val version = remember { MatCore.getVersion() }
+
+            androidx.compose.material3.Surface {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                ) {
+                    Text(text = "Manual Audio Toggle v$version", fontSize = 24.sp)
+                    androidx.compose.foundation.layout.Spacer(modifier = androidx.compose.ui.Modifier.padding(16.dp))
+                    Button(onClick = {
+                        enabled = MatCore.toggleAudio(!enabled)
+                    }) {
+                        Text(text = if (enabled) "Enabled" else "Disabled", fontSize = 20.sp)
+                    }
+                }
+            }
+        }
+    }
+}

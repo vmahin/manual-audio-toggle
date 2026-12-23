@@ -1,0 +1,27 @@
+# Keystores & signing
+*.jks
+*.keystore
+*.p12
+*.b64
+keystore.properties
+signing-backup*
+signing-backup.txt
+
+# Local config
+local.properties
+.gradle/
+build/
+app/build/
+rust-core/target/
+
+# Generated JNI libs (rebuilt in CI)
+app/src/main/jniLibs/**/*.so
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

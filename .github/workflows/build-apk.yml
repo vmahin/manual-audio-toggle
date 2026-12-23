@@ -1,0 +1,165 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '17'
+  ANDROID_SDK_VERSION: '36'
+  NDK_VERSION: '27.0.12077973'
+
+jobs:
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: ${{ env.ANDROID_SDK_VERSION }}
+          ndk-version: ${{ env.NDK_VERSION }}
+          build-tools-version: '36.0.0'
+          cmake-version: '3.22.1'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run Rust tests
+        working-directory: ./rust-core
+        run: cargo test --workspace
+
+      - name: Build mat-core for arm64-v8a
+        working-directory: ./rust-core/mat-core
+        run: |
+          cargo ndk -t arm64-v8a -o ../../app/src/main/jniLibs build --release
+          file ../../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+          ls -lh ../../app/src/main/jniLibs/arm64-v8a/libmat_core.so
+
+      - name: Validate signing secrets (release builds only)
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ] || \
+             [ -z "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" ] || \
+             [ -z "${{ secrets.ANDROID_KEY_ALIAS }}" ] || \
+             [ -z "${{ secrets.ANDROID_KEY_PASSWORD }}" ]; then
+            echo "::error::One or more signing secrets are missing"
+            exit 1
+          fi
+
+      - name: Decode keystore
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > ${{ runner.temp }}/manual-audio-toggle.jks
+          ls -lh ${{ runner.temp }}/manual-audio-toggle.jks
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build Release APK
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/manual-audio-toggle.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ciBuild: "true"
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature
+        if: github.event_name != 'pull_request'
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APK: $APK_PATH"
+          APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | head -1)
+          $APKSIGNER verify --print-certs "$APK_PATH"
+
+          FINGERPRINT=$($APKSIGNER verify --print-certs "$APK_PATH" 2>&1 | grep "SHA-256:" | head -1 | sed 's/.*SHA-256: //')
+          echo "SHA-256 Certificate Fingerprint: $FINGERPRINT"
+          echo "APK Size: $(ls -lh "$APK_PATH" | awk '{print $5}')"
+
+          echo "## APK Verification" >> $GITHUB_STEP_SUMMARY
+          echo "- **SHA-256 Fingerprint:** \`$FINGERPRINT\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **APK Size:** $(ls -lh "$APK_PATH" | awk '{print $5}')" >> $GITHUB_STEP_SUMMARY
+          echo "- **APK Path:** \`$APK_PATH\`" >> $GITHUB_STEP_SUMMARY
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f ${{ runner.temp }}/manual-audio-toggle.jks
+
+      - name: Upload signed APK artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ManualAudioToggle-signed-apk
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-logs
+          path: |
+            app/build/reports/
+            rust-core/target/
+          retention-days: 7
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ManualAudioToggle-signed-apk
+          path: ./apk
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ./apk/*.apk
+          generate_release_notes: true
