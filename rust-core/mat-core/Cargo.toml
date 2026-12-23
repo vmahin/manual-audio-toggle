@@ -6,9 +6,3 @@ edition = "2021"
 [lib]
 name = "mat_core"
 crate-type = ["cdylib", "staticlib"]
-
-[dependencies]
-jni = "0.21"
-log = "0.4"
-android_logger = "0.15"
-
