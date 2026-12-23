@@ -1,6 +1,6 @@
 package com.manualaudiotoggle
 
-import android.content.Context
+import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import com.topjohnwu.superuser.ipc.RootService
@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Runs as root in a separate process via libsu.
  */
-class MatRootService : RootService() {
+class MatRootService : Service() {
 
     private var process: Process? = null
     private var writer: BufferedWriter? = null
@@ -26,38 +26,40 @@ class MatRootService : RootService() {
     private val nextId = AtomicInteger(1)
     private val lock = Any()
 
-    override fun onBind(intent: Intent): IBinder? {
-        ensureDaemonRunning()
-        return object : IMatRootInterface.Stub() {
-            override fun sendRpcRequest(jsonRequest: String): String {
-                synchronized(lock) {
-                    ensureDaemonRunning()
-                    val p = process ?: return rpcErr(-1, "daemon process not running")
-                    val w = writer ?: return rpcErr(-1, "writer null")
-                    val r = reader ?: return rpcErr(-1, "reader null")
+    private val binder = object : IMatRootInterface.Stub() {
+        override fun sendRpcRequest(jsonRequest: String): String {
+            synchronized(lock) {
+                ensureDaemonRunning()
+                val p = process ?: return rpcErr(-1, "daemon process not running")
+                val w = writer ?: return rpcErr(-1, "writer null")
+                val r = reader ?: return rpcErr(-1, "reader null")
 
-                    try {
-                        w.write(jsonRequest)
-                        w.newLine()
-                        w.flush()
+                try {
+                    w.write(jsonRequest)
+                    w.newLine()
+                    w.flush()
 
-                        val line = r.readLine()
-                            ?: return rpcErr(-1, "daemon EOF on stdout")
-                        return line
-                    } catch (e: Exception) {
-                        destroyDaemon()
-                        return rpcErr(-1, "IPC error: ${e.message}")
-                    }
-                }
-            }
-
-            override fun isDaemonAlive(): Boolean {
-                synchronized(lock) {
-                    val p = process ?: return false
-                    return p.isAlive
+                    val line = r.readLine()
+                        ?: return rpcErr(-1, "daemon EOF on stdout")
+                    return line
+                } catch (e: Exception) {
+                    destroyDaemon()
+                    return rpcErr(-1, "IPC error: ${e.message}")
                 }
             }
         }
+
+        override fun isDaemonAlive(): Boolean {
+            synchronized(lock) {
+                val p = process ?: return false
+                return p.isAlive
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent): IBinder? {
+        ensureDaemonRunning()
+        return binder
     }
 
     private fun ensureDaemonRunning() {

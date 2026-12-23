@@ -6,9 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import com.topjohnwu.superuser.Shell
-import com.topjohnwu.superuser.ipc.RootService
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -55,7 +53,7 @@ class MatRepository private constructor(private val context: Context) {
         }
 
         val intent = Intent(context, MatRootService::class.java)
-        RootService.bind(intent, connection)
+        context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
 
         // Bounded wait for service connection.
         Thread {
