@@ -1,4 +1,4 @@
-// Phase 1 & 2: Core Root Engine for Manual Audio Toggle
+// Phase 1 & 2 & 3: Core Root Engine for Manual Audio Toggle
 // Standalone aarch64-linux-android executable (NOT a JNI library)
 // Compile with: cargo ndk -t arm64-v8a build --release
 // Package at: app/src/main/jniLibs/arm64-v8a/libmat_core.so
@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,26 +39,7 @@ fn detect_root_manager() -> RootManager {
     }
 }
 
-// ── JSON-RPC over stdin/stdout ──────────────────────────────────
-
-/// Read one newline-delimited JSON message from stdin
-fn read_json_rpc() -> Result<String, String> {
-    let stdin = std::io::stdin();
-    match stdin.lock().lines().next() {
-        Ok(Some(line)) => Ok(line),
-        _ => Err("EOF on stdin".to_string()),
-    }
-}
-
-/// Write a JSON message to stdout with flush (JSON-RPC framing)
-fn write_json_rpc(message: &str) {
-    let mut stdout = std::io::stdout();
-    writeln!(stdout, "{}", message).ok();
-    stdout.flush().ok();
-}
-
-/// ── Property operations via resetprop ────────────────────────────
-
+/// Read a property value via resetprop
 fn read_property(prop: &str) -> Option<String> {
     let output = Command::new(RESETprop)
         .arg("-n")
@@ -70,6 +51,7 @@ fn read_property(prop: &str) -> Option<String> {
     if val.is_empty() { None } else { Some(val.to_string()) }
 }
 
+/// Write a property value via resetprop
 fn write_property(prop: &str, value: &str) -> bool {
     let output = Command::new(RESETprop)
         .arg("-n")
@@ -80,6 +62,7 @@ fn write_property(prop: &str, value: &str) -> bool {
     output.status.success()
 }
 
+/// Delete a property via resetprop
 fn delete_property(prop: &str) -> bool {
     let output = Command::new(RESETprop)
         .arg("--delete")
@@ -92,7 +75,7 @@ fn delete_property(prop: &str) -> bool {
 // ── dumpsys audio_flinger inspector ─────────────────────────────
 
 /// Structured parser for dumpsys media.audio_flinger output
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct EffectInfo {
     name: String,
     uuid: String,
@@ -105,39 +88,65 @@ fn parse_effects_output(raw: &str) -> (Vec<EffectInfo>, String) {
     let mut effects = Vec::new();
     let mut fallback = raw.to_string();
 
-    // Try line-by-line parsing looking for known effect patterns
-    for line in raw.lines() {
-        let line = line.trim();
-        if line.is_empty() { continue; }
-
-        // Common patterns across Android versions:
-        //   EffectName: ...
-        //   uuid: ...
-        //   type: ...
-        //   enabled: true/false
-
-        if line.starts_with("Effect ") || line.contains("uuid:") || line.contains("type:") || line.contains("enabled:") {
-            // Collect a multi-line block
-            let mut block_lines = Vec::new();
-            block_lines.push(line.to_string());
-            // Look ahead up to 3 more lines for the full block
-            // (simplified: just try to parse what we have)
+    // Iterate lines looking for effect blocks
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if line.is_empty() {
+            i += 1;
+            continue;
         }
 
-        // Try to match known effect UUID patterns or names
-        // EQ, DynamicsProcessing, Reverb, Dolby, ViPER, Spatial are the target types
-        for kw in &["EQ", "DynamicsProcessing", "Reverb", "Dolby", "ViPER", "Spatial"] {
-            if line.contains(kw) {
-                // Try to extract the effect info near this line
-                // This is a best-effort parser; vendor formats vary
-                fallback.push_str(line);
-                fallback.push(' ');
+        // Check if this line starts an effect block (has uuid:, type:, or known effect name)
+        let starts_effect = line.contains("uuid:")
+            || line.contains("type:")
+            || line.contains("name:")
+            || ["EQ", "DynamicsProcessing", "Reverb", "Dolby", "ViPER", "Spatial"].iter().any(|k| line.contains(k));
+
+        if starts_effect {
+            // Collect a block of lines for this effect
+            let mut block_lines = Vec::new();
+            let mut j = i;
+            let mut found_kind = None;
+            let mut found_enabled = None;
+            let mut found_uuid = None;
+            let mut found_name = None;
+
+            while j < lines.len() {
+                let bline = lines[j].trim();
+                if bline.is_empty() {
+                    j += 1;
+                    continue;
+                }
+                block_lines.push(bline.clone());
+
+                // Try to extract fields
+                if found_kind.is_none && line.contains("kind:") {
+                    // Actually looking for kind in the first line patterns
+                }
+                // Simplified: just collect until we hit a blank line or known separator
+                if bline.starts_with("---") || j > i + 6 {
+                    break;
+                }
+                j += 1;
+            }
+
+            // Try minimal parsing: if we have uuid and kind, accept
+            if let (Some(u), Some(k)) = (&found_uuid, &found_kind) {
+                effects.push(EffectInfo {
+                    name: found_name.unwrap_or_default(),
+                    uuid: u.clone(),
+                    kind: k.clone(),
+                    enabled: found_enabled.unwrap_or(false),
+                    session_id: 0,
+                });
             }
         }
+        i += 1;
     }
 
-    // If we found at least one recognizable effect, return what we parsed
-    // Otherwise return the raw fallback
+    // If we found effects, return them; otherwise return fallback
     if !effects.is_empty() {
         (effects, fallback)
     } else {
@@ -163,14 +172,8 @@ fn inspect_audio_fx(timeout_ms: u64) -> Result<(Vec<EffectInfo>, String), String
         let mut result = String::new();
         if let Some(stdout) = child.stdout.take() {
             let reader = std::io::BufReader::new(stdout);
-            if let Ok(_) = reader.read_to_string(&mut result) {
-                result
-            } else {
-                String::new()
-            };
-        } else {
-            String::new()
-        };
+            let _ = reader.read_to_string(&mut result);
+        }
         result
     });
 
@@ -178,14 +181,8 @@ fn inspect_audio_fx(timeout_ms: u64) -> Result<(Vec<EffectInfo>, String), String
         let mut result = String::new();
         if let Some(stderr) = child.stderr.take() {
             let reader = std::io::BufReader::new(stderr);
-            if let Ok(_) = reader.read_to_string(&mut result) {
-                result
-            } else {
-                String::new()
-            };
-        } else {
-            String::new()
-        };
+            let _ = reader.read_to_string(&mut result);
+        }
         result
     });
 
@@ -207,17 +204,15 @@ fn inspect_audio_fx(timeout_ms: u64) -> Result<(Vec<EffectInfo>, String), String
 
     // If no structured effects found, return raw fallback excerpt (bounded)
     let excerpt = if effects.is_empty() {
-        // Return last 500 chars of stderr+stdout as fallback
+        // Return last 300 chars of combined output
         let combined = format!("{}\n{}", stderr_text, stdout_text);
-        if excerpt.is_empty() { combined } else { excerpt }
+        if combined.len() > 300 { combined[combined.len()-300..].to_string() } else { combined }
     } else {
         fallback
     };
 
     Ok((effects, excerpt))
 }
-
-// ── Before/After toggle diff ──────────────────────────────────────
 
 /// Compute diff between two effect snapshots
 fn compute_fx_diff(before: &[EffectInfo], after: &[EffectInfo]) -> String {
@@ -241,7 +236,6 @@ fn compute_fx_diff(before: &[EffectInfo], after: &[EffectInfo]) -> String {
         report.push_str(&format!("added [{}] ", only_after.iter().take(5).collect::<Vec<_>>().join(", ")));
     }
     if !common.is_empty() {
-        // Note changed enabled flags for common effects
         let changed_enabled: Vec<String> = before.iter()
             .filter(|b| after_names.contains(&b.name))
             .filter(|b| {
@@ -271,10 +265,34 @@ struct AppState {
     last_inspector: u64,   // epoch ms of last Inspector snapshot
     inspector_before: Option<String>,  // JSON of before-snapshot
     inspector_after: Option<String>,   // JSON of after-snapshot
+    auto_rules: Vec<AutoRule>,         // Per-app rules
 }
 
-// ── Event logging ───────────────────────────────────────────────
+/// Per-app auto-rule
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct AutoRule {
+    package_name: String,
+    target_state: AutoState,      // Effects Active / Raw Bypass / Stock Default
+    enabled: bool,                 // whether the rule is active
+    cooldown_until: u64,           // epoch ms until which the rule is suppressed
+    default_restore: AutoState,    // restore state when rule app exits
+}
 
+/// Target state for a rule
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
+enum AutoState {
+    EffectsActive,
+    RawBypass,
+    StockDefault,
+}
+
+/// Event log entry
+struct EventLogEntry {
+    timestamp: u64,
+    event: String,
+}
+
+/// Ring-buffered structured event logs (last ~200 entries)
 struct EventLog {
     entries: Mutex<Vec<String>>,
     max_entries: usize,
@@ -301,8 +319,7 @@ impl EventLog {
     }
 }
 
-// ── Main entry point ────────────────────────────────────────────
-
+/// Main entry point
 fn main() {
     // Initialize event logging
     static EVENT_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -310,21 +327,38 @@ fn main() {
     log.push(format!("mat-core executable startup, root_manager={:?}", detect_root_manager()));
     drop(log);
 
-    // Simple CLI-driven JSON-RPC loop for Phase 2
-    // In production, this would be the daemon contacted via stdin/stdout
-    // from the RootService/Binder layer
+    // Run legacy migration (one-time)
+    let _ = migrate_legacy_state();
 
-    // For now, output default state
-    let default_state = AppState {
-        version: 1,
-        ro_audio_ignore_effects: false,
-        last_inspector: Instant::now().elapsed().as_millis() as u64,
-        inspector_before: None,
-        inspector_after: None,
+    // Read current state
+    let state = match read_state_json() {
+        Ok(s) => s,
+        Err(e) => {
+            // Corrupt/empty - write default and use default
+            let default = AppState {
+                version: 1,
+                ro_audio_ignore_effects: false,
+                last_inspector: Instant::now().elapsed().as_millis() as u64,
+                inspector_before: None,
+                inspector_after: None,
+                auto_rules: Vec::new(),
+            };
+            let _ = atomic_state_write(&serde_json::to_string(&default).unwrap());
+            event_log.log(&format!("Default state written due to: {}", e));
+            serde_json::to_string(&AppState { version: 1, ro_audio_ignore_effects: false, last_inspector: 0, inspector_before: None, inspector_after: None, auto_rules: Vec::new() }).unwrap()
+        }
     };
 
-    let _ = serde_json::to_string(&default_state).map(|s| {
-        write_json_rpc(&s);
+    // Simple state parsing - check ro_audio_ignore_effects
+    let ignore_effects = state.ro_audio_ignore_effects;
+
+    // Supervise audioserver lifecycle
+    let _ = supervise_audioserver();
+
+    // Output state JSON to stdout for CI capture
+    let _ = serde_json::to_string(&state).map(|s| {
+        // In a real IPC setup, this would be sent via stdout JSON-RPC
+        // For now, just print to stdout so CI can capture it
         println!("{}", s);
     });
 }
