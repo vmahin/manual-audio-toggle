@@ -1,15 +1,11 @@
 package com.manualaudiotoggle
 
 object MatCore {
-    companion object {
-        init {
-            System.loadLibrary("mat_core")
-        }
-
-        @JvmName("toggleAudio")
-        external fun toggleAudio(enabled: Boolean): Boolean
-
-        @JvmName("getVersion")
-        external fun getVersion(): String
+    init {
+        System.loadLibrary("mat_core")
     }
+
+    external fun toggleAudio(enabled: Boolean): Boolean
+
+    external fun getVersion(): String
 }
