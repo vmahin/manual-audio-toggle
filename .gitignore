@@ -25,3 +25,4 @@ app/src/main/jniLibs/**/*.so
 # OS
 .DS_Store
 Thumbs.db
+**/target/

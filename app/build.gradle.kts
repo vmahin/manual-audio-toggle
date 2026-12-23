@@ -66,7 +66,7 @@ android {
                 this.storePassword = storePassword
                 this.keyAlias = keyAlias
                 this.keyPassword = keyPassword
-            } else if (project.hasProperty("ciBuild")) {
+            } else if (project.hasProperty("ciBuild") || System.getenv("ciBuild") == "true") {
                 throw GradleException("Signing credentials missing in CI - required for release build")
             }
         }
